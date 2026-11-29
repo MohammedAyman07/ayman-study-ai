@@ -1341,15 +1341,6 @@ Rules:
                           Upgrade Credits
                           <span className="group-hover:scale-110 transition-transform">⚡</span>
                         </button>
-                        <a
-                          href="/api/db-check"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="w-full text-left px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 rounded-xl transition-colors flex items-center justify-between"
-                        >
-                          <span>Cloud Database</span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-50 text-violet-600 font-bold">Status ↗</span>
-                        </a>
                         <hr className="my-1 border-slate-100" />
                         <button
                           onClick={() => { setUser(null); setToken(null); setShowAccountMenu(false); }}
