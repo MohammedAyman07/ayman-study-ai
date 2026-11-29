@@ -20,6 +20,10 @@
       "destination": "/api/user"
     },
     {
+      "source": "/db-check",
+      "destination": "/api/db-check"
+    },
+    {
       "source": "/((?!api/|assets/|favicon|.*\\..*).*)",
       "destination": "/index.html"
     }

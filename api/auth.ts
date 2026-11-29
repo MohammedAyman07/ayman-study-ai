@@ -42,21 +42,30 @@ export default async function handler(req: any, res: any) {
     }
 
     // Persist & sync user with Cloud Database (Neon / Supabase / TiDB / MySQL)
-    const cloudUser = await getOrCreateUser({
-      googleId: payload.sub,
-      email: payload.email,
-      name: payload.name || 'Student',
-      picture: payload.picture || '',
-      defaultCredits: 20,
-    });
+    let cloudUser: any = null;
+    let dbConnected = false;
+
+    try {
+      cloudUser = await getOrCreateUser({
+        googleId: payload.sub,
+        email: payload.email,
+        name: payload.name || 'Student',
+        picture: payload.picture || '',
+        defaultCredits: 20,
+      });
+      dbConnected = true;
+    } catch (dbErr: any) {
+      console.warn('Cloud DB sync notice during login (falling back to session user):', dbErr?.message || dbErr);
+    }
 
     const user = {
-      id: cloudUser.id,
-      google_id: cloudUser.google_id,
-      name: cloudUser.name,
-      email: cloudUser.email,
-      picture: cloudUser.picture,
-      credits: cloudUser.credits,
+      id: cloudUser?.id || payload.sub,
+      google_id: payload.sub,
+      name: cloudUser?.name || payload.name || 'Student',
+      email: payload.email,
+      picture: cloudUser?.picture || payload.picture || '',
+      credits: typeof cloudUser?.credits === 'number' ? cloudUser.credits : 20,
+      cloud_connected: dbConnected,
     };
 
     // Generate safe bearer session token

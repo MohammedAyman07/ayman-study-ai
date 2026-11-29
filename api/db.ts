@@ -96,17 +96,26 @@ export async function executeQuery<T = any>(sql: string, params: any[] = []): Pr
   }
 
   if (db.dialect === 'postgres') {
+    let paramIdx = 1;
+    const pgSql = sql.replace(/\?/g, () => `$${paramIdx++}`);
+
+    // For Neon Tech: Use serverless HTTP fetch driver (@neondatabase/serverless)
+    // Runs over HTTPS without TCP socket overhead, connection pool limits, or sleep delays
+    if (db.url.includes('neon.tech')) {
+      const { neon } = await import('@neondatabase/serverless');
+      const sqlExecutor: any = neon(db.url);
+      const rows = await sqlExecutor.query(pgSql, params);
+      return (Array.isArray(rows) ? rows : [rows]) as T[];
+    }
+
+    // Generic PostgreSQL (Supabase / Render / RDS) via pg pool
     const { Pool } = await import('pg');
-    // Configure pool with SSL required for free cloud providers like Neon / Supabase
     const pool = new Pool({
       connectionString: db.url,
       ssl: { rejectUnauthorized: false },
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 10000,
       idleTimeoutMillis: 10000,
     });
-
-    let paramIdx = 1;
-    const pgSql = sql.replace(/\?/g, () => `$${paramIdx++}`);
 
     try {
       const res = await pool.query(pgSql, params);
