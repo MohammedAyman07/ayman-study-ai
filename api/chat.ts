@@ -3,8 +3,6 @@
  * Vercel Serverless Function (/api/chat)
  */
 
-import { deductUserCredit, saveStudyRecord, isCloudDbConfigured } from './db';
-
 export const config = {
   maxDuration: 60,
 };
@@ -295,21 +293,48 @@ export default async function handler(req: any, res: any) {
 
     let remainingCredits = Math.max(0, userCredits - 1);
     const userIdentifier = userId || userEmail;
+    const dbUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.MYSQL_URL || '';
+    const dbHost = process.env.DB_HOST;
+    const dbUser = process.env.DB_USER;
+    const dbPass = process.env.DB_PASS || process.env.DB_PASSWORD;
+    const dbName = process.env.DB_NAME;
 
     // Cloud Database Credit Management & Deduction
-    if (userIdentifier && isCloudDbConfigured()) {
+    if (userIdentifier && (dbUrl || (dbHost && dbUser && dbName))) {
       try {
-        const deductRes = await deductUserCredit(userIdentifier);
-        if (!deductRes.success) {
-          return res.status(403).json({
-            status: 'error',
-            message: deductRes.reason || 'INSUFFICIENT_CREDITS',
-            remaining_credits: 0,
+        if (dbUrl && (dbUrl.startsWith('postgres') || dbUrl.startsWith('postgresql'))) {
+          const { neon } = await import('@neondatabase/serverless');
+          const sql = neon(dbUrl);
+          const rows: any = await sql`SELECT id, credits FROM users WHERE id::text = ${String(userId)} OR google_id = ${String(userId)} OR email = ${userEmail} LIMIT 1`.catch(async () => {
+            return sql`SELECT id, credits FROM users WHERE google_id = ${String(userId)} OR email = ${userEmail} LIMIT 1`;
           });
+          if (rows && rows.length > 0) {
+            const cur = Number(rows[0].credits);
+            if (cur <= 0) {
+              return res.status(403).json({ status: 'error', message: 'INSUFFICIENT_CREDITS', remaining_credits: 0 });
+            }
+            remainingCredits = cur - 1;
+            await sql`UPDATE users SET credits = ${remainingCredits} WHERE id = ${rows[0].id}`;
+          }
+        } else if ((dbUrl && dbUrl.startsWith('mysql')) || (dbHost && dbUser && dbName && dbHost !== 'localhost' && dbHost !== '127.0.0.1')) {
+          const { default: mysql } = await import('mysql2/promise');
+          const conn = dbUrl
+            ? await mysql.createConnection({ uri: dbUrl, ssl: { rejectUnauthorized: false }, connectTimeout: 3000 })
+            : await mysql.createConnection({ host: dbHost, user: dbUser, password: dbPass || '', database: dbName, connectTimeout: 3000 });
+          const [rows]: any = await conn.query('SELECT id, credits FROM users WHERE id = ? OR google_id = ? OR email = ? LIMIT 1', [userId, userId, userEmail]);
+          if (rows && rows.length > 0) {
+            const cur = Number(rows[0].credits);
+            if (cur <= 0) {
+              await conn.end();
+              return res.status(403).json({ status: 'error', message: 'INSUFFICIENT_CREDITS', remaining_credits: 0 });
+            }
+            remainingCredits = cur - 1;
+            await conn.query('UPDATE users SET credits = ? WHERE id = ?', [remainingCredits, rows[0].id]);
+          }
+          await conn.end();
         }
-        remainingCredits = deductRes.remainingCredits;
       } catch (dbErr: any) {
-        console.warn('Cloud DB credit deduction warning:', dbErr?.message);
+        console.warn('DB credit deduction notice:', dbErr?.message);
       }
     }
 
@@ -362,14 +387,42 @@ export default async function handler(req: any, res: any) {
         ];
 
     const sendSuccessResponse = async (text: string, modelName: string, provider: string) => {
-      if (userIdentifier && isCloudDbConfigured() && text) {
-        saveStudyRecord(userIdentifier, {
-          subject,
-          prompt: rawProblem || prompt,
-          result: text,
-          model: modelName,
-        }).catch((e) => console.warn('Study history cloud save notice:', e?.message));
+      // Save study session to cloud database asynchronously
+      if (text && (dbUrl || (dbHost && dbUser && dbName))) {
+        try {
+          if (dbUrl && (dbUrl.startsWith('postgres') || dbUrl.startsWith('postgresql'))) {
+            const { neon } = await import('@neondatabase/serverless');
+            const sql = neon(dbUrl);
+            await sql`CREATE TABLE IF NOT EXISTS study_history (
+              id SERIAL PRIMARY KEY,
+              subject VARCHAR(100),
+              prompt TEXT,
+              result TEXT,
+              model VARCHAR(100),
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );`;
+            await sql`INSERT INTO study_history (subject, prompt, result, model) VALUES (${subject || 'general'}, ${rawProblem || prompt}, ${text}, ${modelName});`;
+          } else if ((dbUrl && dbUrl.startsWith('mysql')) || (dbHost && dbUser && dbName && dbHost !== 'localhost' && dbHost !== '127.0.0.1')) {
+            const { default: mysql } = await import('mysql2/promise');
+            const conn = dbUrl
+              ? await mysql.createConnection({ uri: dbUrl, ssl: { rejectUnauthorized: false }, connectTimeout: 3000 })
+              : await mysql.createConnection({ host: dbHost, user: dbUser, password: dbPass || '', database: dbName, connectTimeout: 3000 });
+            await conn.query(`CREATE TABLE IF NOT EXISTS study_history (
+              id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+              subject VARCHAR(100),
+              prompt TEXT,
+              result MEDIUMTEXT,
+              model VARCHAR(100),
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`);
+            await conn.query('INSERT INTO study_history (subject, prompt, result, model) VALUES (?, ?, ?, ?)', [subject || 'general', rawProblem || prompt, text, modelName]);
+            await conn.end();
+          }
+        } catch (histErr: any) {
+          console.warn('Study history cloud save notice:', histErr?.message);
+        }
       }
+
       return res.status(200).json({
         status: 'success',
         text,

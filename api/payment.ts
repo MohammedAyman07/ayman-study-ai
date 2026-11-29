@@ -4,7 +4,6 @@
  */
 
 import crypto from 'crypto';
-import { addUserCredits } from './db';
 
 export const config = {
   maxDuration: 20,
@@ -117,13 +116,61 @@ export default async function handler(req: any, res: any) {
         const identifier = userId || userEmail;
         let newCredits = 120;
 
-        if (identifier) {
-          const resCredit = await addUserCredits(identifier, 100, {
-            razorpayOrderId: razorpay_order_id,
-            razorpayPaymentId: razorpay_payment_id,
-            amount: 99,
-          });
-          newCredits = resCredit.newCredits;
+        const dbUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.MYSQL_URL || '';
+        const dbHost = process.env.DB_HOST;
+        const dbUser = process.env.DB_USER;
+        const dbPass = process.env.DB_PASS || process.env.DB_PASSWORD;
+        const dbName = process.env.DB_NAME;
+
+        if (identifier && (dbUrl || (dbHost && dbUser && dbName))) {
+          try {
+            if (dbUrl && (dbUrl.startsWith('postgres') || dbUrl.startsWith('postgresql'))) {
+              const { neon } = await import('@neondatabase/serverless');
+              const sql = neon(dbUrl);
+              const rows: any = await sql`SELECT id, credits FROM users WHERE id::text = ${String(userId)} OR google_id = ${String(userId)} OR email = ${userEmail} LIMIT 1`.catch(async () => {
+                return sql`SELECT id, credits FROM users WHERE google_id = ${String(userId)} OR email = ${userEmail} LIMIT 1`;
+              });
+              if (rows && rows.length > 0) {
+                newCredits = Number(rows[0].credits) + 100;
+                await sql`UPDATE users SET credits = ${newCredits} WHERE id = ${rows[0].id}`;
+                await sql`CREATE TABLE IF NOT EXISTS payments (
+                  id SERIAL PRIMARY KEY,
+                  user_id INT,
+                  razorpay_order_id VARCHAR(255),
+                  razorpay_payment_id VARCHAR(255),
+                  amount NUMERIC(10,2),
+                  credits_added INT,
+                  status VARCHAR(50),
+                  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );`;
+                await sql`INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, credits_added, status) VALUES (${rows[0].id}, ${razorpay_order_id}, ${razorpay_payment_id || ''}, 99, 100, 'paid');`;
+              }
+            } else if ((dbUrl && dbUrl.startsWith('mysql')) || (dbHost && dbUser && dbName && dbHost !== 'localhost' && dbHost !== '127.0.0.1')) {
+              const { default: mysql } = await import('mysql2/promise');
+              const conn = dbUrl
+                ? await mysql.createConnection({ uri: dbUrl, ssl: { rejectUnauthorized: false }, connectTimeout: 3000 })
+                : await mysql.createConnection({ host: dbHost, user: dbUser, password: dbPass || '', database: dbName, connectTimeout: 3000 });
+              const [rows]: any = await conn.query('SELECT id, credits FROM users WHERE id = ? OR google_id = ? OR email = ? LIMIT 1', [userId, userId, userEmail]);
+              if (rows && rows.length > 0) {
+                newCredits = Number(rows[0].credits) + 100;
+                await conn.query('UPDATE users SET credits = ? WHERE id = ?', [newCredits, rows[0].id]);
+                await conn.query(`CREATE TABLE IF NOT EXISTS payments (
+                  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                  user_id INT,
+                  razorpay_order_id VARCHAR(255),
+                  razorpay_payment_id VARCHAR(255),
+                  amount DECIMAL(10,2),
+                  credits_added INT,
+                  status VARCHAR(50),
+                  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`);
+                await conn.query('INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, credits_added, status) VALUES (?, ?, ?, 99, 100, "paid")', [rows[0].id, razorpay_order_id, razorpay_payment_id || '']);
+              }
+              await conn.end();
+            }
+          } catch (payErr: any) {
+            console.warn('Payment database update notice:', payErr?.message);
+          }
         }
 
         return res.status(200).json({

@@ -3,8 +3,6 @@
  * Vercel Serverless Function (/api/user)
  */
 
-import { getUserRecord, getStudyHistory, isCloudDbConfigured } from './db';
-
 export const config = {
   maxDuration: 15,
 };
@@ -34,7 +32,6 @@ export default async function handler(req: any, res: any) {
     }
 
     if (!userId && !userEmail) {
-      // Check query or body
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
       userId = req.query?.user_id || body?.user_id || '';
       userEmail = req.query?.email || body?.email || '';
@@ -45,7 +42,61 @@ export default async function handler(req: any, res: any) {
       return res.status(401).json({ status: 'error', message: 'Missing user authentication' });
     }
 
-    if (!isCloudDbConfigured()) {
+    const dbUrl =
+      process.env.DATABASE_URL ||
+      process.env.POSTGRES_URL ||
+      process.env.POSTGRES_PRISMA_URL ||
+      process.env.MYSQL_URL ||
+      '';
+    const dbHost = process.env.DB_HOST;
+    const dbUser = process.env.DB_USER;
+    const dbPass = process.env.DB_PASS || process.env.DB_PASSWORD;
+    const dbName = process.env.DB_NAME;
+
+    let cloudUser: any = null;
+    let history: any[] = [];
+    let isConnected = false;
+
+    if (dbUrl && (dbUrl.startsWith('postgres') || dbUrl.startsWith('postgresql'))) {
+      try {
+        const { neon } = await import('@neondatabase/serverless');
+        const sql = neon(dbUrl);
+        const rows: any = await sql`SELECT id, google_id, name, email, picture, credits FROM users WHERE id::text = ${String(userId)} OR google_id = ${String(userId)} OR email = ${userEmail} LIMIT 1`.catch(async () => {
+          return sql`SELECT id, google_id, name, email, picture, credits FROM users WHERE google_id = ${String(userId)} OR email = ${userEmail} LIMIT 1`;
+        });
+        if (rows && rows.length > 0) {
+          cloudUser = rows[0];
+          isConnected = true;
+          try {
+            const hRows: any = await sql`SELECT id, subject, prompt, result, model, created_at FROM study_history ORDER BY id DESC LIMIT 20;`;
+            history = hRows || [];
+          } catch (_) {}
+        }
+      } catch (err: any) {
+        console.warn('Postgres user sync warning:', err?.message);
+      }
+    } else if ((dbUrl && dbUrl.startsWith('mysql')) || (dbHost && dbUser && dbName && dbHost !== 'localhost' && dbHost !== '127.0.0.1')) {
+      try {
+        const { default: mysql } = await import('mysql2/promise');
+        const conn = dbUrl
+          ? await mysql.createConnection({ uri: dbUrl, ssl: { rejectUnauthorized: false }, connectTimeout: 3000 })
+          : await mysql.createConnection({ host: dbHost, user: dbUser, password: dbPass || '', database: dbName, connectTimeout: 3000 });
+        const [rows]: any = await conn.query('SELECT id, google_id, name, email, picture, credits FROM users WHERE id = ? OR google_id = ? OR email = ? LIMIT 1', [userId, userId, userEmail]);
+        if (rows && rows.length > 0) {
+          cloudUser = rows[0];
+          isConnected = true;
+          try {
+            const [hRows]: any = await conn.query('SELECT id, subject, prompt, result, model, created_at FROM study_history ORDER BY id DESC LIMIT 20');
+            history = Array.isArray(hRows) ? hRows : [];
+          } catch (_) {}
+        }
+        await conn.end();
+      } catch (err: any) {
+        console.warn('MySQL user sync warning:', err?.message);
+      }
+    }
+
+    if (!cloudUser) {
       return res.status(200).json({
         status: 'success',
         cloud_connected: false,
@@ -58,23 +109,16 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const cloudUser = await getUserRecord(identifier);
-    if (!cloudUser) {
-      return res.status(404).json({ status: 'error', message: 'User not found in cloud database' });
-    }
-
-    const history = await getStudyHistory(cloudUser.id, 25);
-
     return res.status(200).json({
       status: 'success',
-      cloud_connected: true,
+      cloud_connected: isConnected,
       user: {
         id: cloudUser.id,
         google_id: cloudUser.google_id,
         name: cloudUser.name,
         email: cloudUser.email,
         picture: cloudUser.picture,
-        credits: cloudUser.credits,
+        credits: Number(cloudUser.credits),
       },
       history,
     });
