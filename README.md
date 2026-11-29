@@ -231,6 +231,31 @@ npm run build   # Production Vite bundle build
 
 ---
 
+## ☁️ Free Cloud Database Setup (Vercel Production)
+
+AYMAN STUDY AI automatically connects to any free cloud database and auto-creates all tables (`users`, `payments`, `study_history`) on first startup without requiring manual SQL execution.
+
+### Recommended 100% Free Providers:
+1. **Neon PostgreSQL (Recommended - 0.5 GB Free forever):**
+   * Go to [neon.tech](https://neon.tech) and create a free project (no credit card required).
+   * Copy the connection string (starts with `postgresql://...`).
+   * In Vercel, navigate to **Project Settings > Environment Variables** and add:
+     ```env
+     DATABASE_URL=postgresql://neondb_owner:YOUR_PASSWORD@ep-sample.region.aws.neon.tech/neondb?sslmode=require
+     ```
+   * Redeploy the project on Vercel. All data (user profiles, credits, payments, and solved study sessions) will now be permanently stored in Neon cloud storage!
+
+2. **Supabase PostgreSQL (500 MB Free):**
+   * Create a free project at [supabase.com](https://supabase.com).
+   * Copy the Transaction pooler URI from **Settings > Database**.
+   * Add `DATABASE_URL` in Vercel Environment Variables.
+
+3. **TiDB Cloud (5 GB Free MySQL compatible):**
+   * Create a free serverless cluster at [tidbcloud.com](https://tidbcloud.com).
+   * Copy the MySQL connection URI and add `DATABASE_URL` in Vercel Environment Variables.
+
+---
+
 ## 👨‍💻 Author & Contact
 
 **Mohammed Ayman S**  

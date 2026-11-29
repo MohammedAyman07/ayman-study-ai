@@ -16,6 +16,10 @@
       "destination": "/api/payment"
     },
     {
+      "source": "/user.php",
+      "destination": "/api/user"
+    },
+    {
       "source": "/((?!api/|assets/|favicon|.*\\..*).*)",
       "destination": "/index.html"
     }

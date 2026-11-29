@@ -787,6 +787,26 @@ export default function App() {
       }
     } catch (_) {}
   }, [token]);
+
+  // Cloud Storage Synchronization: Refresh user profile & credits from Cloud DB
+  useEffect(() => {
+    if (!token) return;
+    fetch('/user.php', {
+      headers: { Authorization: 'Bearer ' + token },
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data && data.status === 'success' && data.user) {
+          setUser((prev: any) => ({
+            ...prev,
+            ...data.user,
+          }));
+        }
+      })
+      .catch((err) => {
+        console.warn('Cloud sync background notice:', err?.message);
+      });
+  }, [token]);
   const [showUpgrade, setShowUpgrade] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
 

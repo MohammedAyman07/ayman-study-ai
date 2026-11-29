@@ -4,6 +4,7 @@
  */
 
 import crypto from 'crypto';
+import { addUserCredits } from './db';
 
 export const config = {
   maxDuration: 20,
@@ -99,54 +100,30 @@ export default async function handler(req: any, res: any) {
         .digest('hex');
 
       if (expectedSignature === razorpay_signature) {
-        // Extract user id from Authorization header token
+        // Extract user id / email from Authorization header or body
         let userId = body.user_id;
+        let userEmail = '';
         const authHeader = (req.headers['authorization'] || req.headers['Authorization'] || '') as string;
         if (authHeader.startsWith('Bearer ')) {
           try {
             const rawToken = Buffer.from(authHeader.slice(7), 'base64').toString('utf-8');
             const parsed = JSON.parse(rawToken);
             if (parsed.user_id) userId = parsed.user_id;
+            if (parsed.google_id && !userId) userId = parsed.google_id;
+            if (parsed.email) userEmail = parsed.email;
           } catch (_) {}
         }
 
+        const identifier = userId || userEmail;
         let newCredits = 120;
-        const dbHost = process.env.DB_HOST;
-        const dbUser = process.env.DB_USER;
-        const dbPass = process.env.DB_PASS || process.env.DB_PASSWORD;
-        const dbName = process.env.DB_NAME;
-        const dbUrl = process.env.DATABASE_URL;
 
-        if ((dbUrl || (dbHost && dbUser && dbName)) && dbHost !== 'localhost' && dbHost !== '127.0.0.1') {
-          try {
-            const { default: mysql } = await import('mysql2/promise');
-            const conn = dbUrl
-              ? await mysql.createConnection(dbUrl)
-              : await mysql.createConnection({
-                  host: dbHost,
-                  user: dbUser,
-                  password: dbPass || '',
-                  database: dbName,
-                  connectTimeout: 2000,
-                });
-
-            const [rows]: any = await conn.query('SELECT id, credits FROM users WHERE id = ? OR google_id = ? LIMIT 1', [
-              userId,
-              userId,
-            ]);
-
-            if (rows && rows.length > 0) {
-              newCredits = Number(rows[0].credits) + 100;
-              await conn.query('UPDATE users SET credits = ? WHERE id = ?', [newCredits, rows[0].id]);
-              await conn.query(
-                'INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, credits_added, status) VALUES (?, ?, ?, 99, 100, "paid")',
-                [rows[0].id, razorpay_order_id, razorpay_payment_id]
-              );
-            }
-            await conn.end();
-          } catch (dbErr: any) {
-            console.warn('MySQL payment credit update skipped or failed:', dbErr?.message);
-          }
+        if (identifier) {
+          const resCredit = await addUserCredits(identifier, 100, {
+            razorpayOrderId: razorpay_order_id,
+            razorpayPaymentId: razorpay_payment_id,
+            amount: 99,
+          });
+          newCredits = resCredit.newCredits;
         }
 
         return res.status(200).json({
@@ -161,7 +138,7 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ status: 'error', message: 'Unknown action specified' });
     }
   } catch (err: any) {
-    console.error('Payment handler exception:', err?.message);
+    console.error('Payment handler exception:', err?.message || err);
     return res.status(500).json({ status: 'error', message: 'Payment gateway processing failure' });
   }
 }
